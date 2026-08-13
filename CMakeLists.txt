@@ -16,15 +16,21 @@ target_include_directories(MDPVI PRIVATE
         ${_3PARTY}/SDL3-3.4.14/include
 )
 
-target_link_libraries(MDPVI PRIVATE
-        ${_3PARTY}/SDL3-3.4.14/build/libSDL3.a
-)
+if (UNIX)
+    target_link_libraries(MDPVI PRIVATE
+            ${_3PARTY}/SDL3-3.4.14/build/libSDL3.a
+            vulkan
+    )
+endif()
 
 if(MINGW)
+    target_include_directories(MDPVI PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mingw-vulkan)
+
     target_link_options(MDPVI PRIVATE -static)
 
     target_link_libraries(MDPVI PRIVATE
             ${_3PARTY}/SDL3-3.4.14/mingw-build/libSDL3.a
+            ${CMAKE_CURRENT_SOURCE_DIR}/mingw-vulkan/libvulkan-1.dll.a
 
             setupapi
             winmm
