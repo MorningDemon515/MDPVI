@@ -1,9 +1,10 @@
 #include <iostream>
-#include <vector>
-#include <cstring>
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
+
+void CheckError(VkResult result, std::string message);
 
 int main(int argc, char* argv[]) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -19,102 +20,87 @@ int main(int argc, char* argv[]) {
     }
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
-    Uint32 extensionCount = 0;
+    int window_width, window_height;
+    SDL_GetWindowSizeInPixels(window, &window_width, &window_height);
+
+    unsigned int extensionCount;
     const char* const* extensionNames = SDL_Vulkan_GetInstanceExtensions(&extensionCount);
-    if (!extensionNames) {
-        std::cerr << "Failed to get Vulkan extensions: " << SDL_GetError() << std::endl;
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return -1;
-    }
 
-    std::vector<const char*> extensions(extensionNames, extensionNames + extensionCount);
+    const char* validation = "VK_LAYER_KHRONOS_validation";
+    const char* const* validationNames = &validation;
 
-    const std::vector<const char*> validationLayers = {
-        "VK_LAYER_KHRONOS_validation"
-    };
+    VkResult result;
 
+    /*----------------------------Vulkan Instance and Surface-------------------------------------------*/
+    VkInstance instance;
     VkApplicationInfo appInfo = {};
-    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    appInfo.pApplicationName = "MDPVI";
     appInfo.apiVersion = VK_API_VERSION_1_3;
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.pApplicationName = "MDPVI";
+    appInfo.pEngineName = "MDPVI Engine";
+    appInfo.pNext = nullptr;
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 
-    VkInstanceCreateInfo createInfo = {};
-    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    createInfo.pApplicationInfo = &appInfo;
-    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
-    createInfo.ppEnabledExtensionNames = extensions.data();
+    VkInstanceCreateInfo instanceCreateInfo = {};
+    instanceCreateInfo.pNext = nullptr;
+    instanceCreateInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceCreateInfo.flags = 0;
+    instanceCreateInfo.pApplicationInfo = &appInfo;
+    instanceCreateInfo.enabledExtensionCount = extensionCount;
+    instanceCreateInfo.enabledLayerCount = 1;
+    instanceCreateInfo.ppEnabledExtensionNames = extensionNames;
+    instanceCreateInfo.ppEnabledLayerNames = validationNames;
 
-#ifndef NDEBUG
-    createInfo.enabledLayerCount = static_cast<uint32_t>(validationLayers.size());
-    createInfo.ppEnabledLayerNames = validationLayers.data();
-#endif
-
-    for (const auto& ext : extensions) {
-        if (std::strcmp(ext, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0) {
-            createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-            break;
-        }
-    }
-
-    VkInstance instance = VK_NULL_HANDLE;
-    if (vkCreateInstance(&createInfo, nullptr, &instance) != VK_SUCCESS) {
-        std::cerr << "Failed to create VkInstance!" << std::endl;
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return -1;
-    }
+    result = vkCreateInstance(&instanceCreateInfo, nullptr, &instance);
+    CheckError(result, "Create Instance");
 
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-    if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
-        std::cerr << "Failed to create Surface: " << SDL_GetError() << std::endl;
-        vkDestroyInstance(instance, nullptr);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return -1;
+    if (SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
+        std::cout << "Create Surface" << std::endl;
     }
 
-    uint32_t deviceCount = 0;
-    vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
-    if (deviceCount == 0) {
-        std::cerr << "Failed to find GPUs with Vulkan support!" << std::endl;
-        return -1;
-    }
-
-    std::vector<VkPhysicalDevice> physicalDevices(deviceCount);
-    vkEnumeratePhysicalDevices(instance, &deviceCount, physicalDevices.data());
-
+    /*-----------------Vulkan Device-----------------------------------------*/
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
-    int graphicsFamilyIndex = -1;
-    int presentFamilyIndex = -1;
-    for (const auto& device : physicalDevices) {
+
+    unsigned int deviceCount;
+    vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
+
+    const unsigned int devicesNum = deviceCount;
+    VkPhysicalDevice devices[devicesNum];
+    vkEnumeratePhysicalDevices(instance, &deviceCount, devices);
+
+    unsigned int graphicsIndex = -1;
+    unsigned int presentIndex = -1;
+
+    for (unsigned int i = 0; i < deviceCount; i++) {
         VkPhysicalDeviceProperties deviceProperties;
-        vkGetPhysicalDeviceProperties(device, &deviceProperties);
-        std::cout << "Checking GPU: " << deviceProperties.deviceName << std::endl;
+        vkGetPhysicalDeviceProperties(devices[i], &deviceProperties);
 
-        uint32_t queueFamilyCount = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, nullptr);
-        std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-        vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, queueFamilies.data());
+        std::cout << "GPU " << i << ": " << deviceProperties.deviceName << std::endl;
 
-        int i = 0;
-        for (const auto& queueFamily : queueFamilies) {
-            if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-                graphicsFamilyIndex = i;
+        unsigned int queueFamilyCount;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queueFamilyCount, nullptr);
+
+        const unsigned int queueFamiliesNum = queueFamilyCount;
+        VkQueueFamilyProperties queueFamilies[queueFamiliesNum];
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queueFamilyCount, queueFamilies);
+
+        for (unsigned int j = 0; j < queueFamilyCount; j++) {
+            if (queueFamilies[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+                graphicsIndex = j;
             }
 
-            VkBool32 presentSupport = false;
-            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
-            if (presentSupport) {
-                presentFamilyIndex = i;
+            VkBool32 supported = false;
+            vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], j, surface, &supported);
+            if (supported) {
+                presentIndex = j;
             }
 
-            if (graphicsFamilyIndex != -1 && presentFamilyIndex != -1) {
-                physicalDevice = device;
-                std::cout << "-> Selected GPU: " << deviceProperties.deviceName << std::endl;
-                break;
+            if ((graphicsIndex != -1) && (presentIndex != -1)) {
+                physicalDevice = devices[i];
+                std::cout << "Selected GPU " << i << ": " << deviceProperties.deviceName << std::endl;
             }
-            i++;
         }
 
         if (physicalDevice != VK_NULL_HANDLE) {
@@ -123,224 +109,217 @@ int main(int argc, char* argv[]) {
     }
 
     if (physicalDevice == VK_NULL_HANDLE) {
-        std::cerr << "Failed to find a suitable GPU!" << std::endl;
-        return -1;
+        std::cout << "Filed to find a suitable GPU" << std::endl;
     }
 
-    std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
-    std::vector<uint32_t> uniqueQueueFamilies = {
-        static_cast<uint32_t>(graphicsFamilyIndex)
-    };
-    if (graphicsFamilyIndex != presentFamilyIndex) {
-        uniqueQueueFamilies.push_back(static_cast<uint32_t>(presentFamilyIndex));
-    }
+    std::cout << "Graphics Index: " << graphicsIndex << std::endl;
+    std::cout << "Present Index: " << presentIndex << std::endl;
 
+    VkDevice device;
+    VkDeviceQueueCreateInfo dqCreateInfo[2];//0: Graphics 1: Present
     float queuePriority = 1.0f;
-    for (uint32_t queueFamily : uniqueQueueFamilies) {
-        VkDeviceQueueCreateInfo queueCreateInfo = {};
-        queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-        queueCreateInfo.queueFamilyIndex = queueFamily;
-        queueCreateInfo.queueCount = 1;
-        queueCreateInfo.pQueuePriorities = &queuePriority;
-        queueCreateInfos.push_back(queueCreateInfo);
+
+    for (unsigned int i = 0; i < 2; i++) {
+        dqCreateInfo[i].pNext = nullptr;
+        dqCreateInfo[i].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        dqCreateInfo[i].flags = 0;
+        dqCreateInfo[i].pQueuePriorities = &queuePriority;
+        dqCreateInfo[i].queueCount = 1;
     }
 
-    const std::vector<const char*> deviceExtensions = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+    dqCreateInfo[0].queueFamilyIndex = graphicsIndex;
+    dqCreateInfo[1].queueFamilyIndex = presentIndex;
+
+    const char* deviceExtensions[] = {
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME
     };
 
     VkPhysicalDeviceFeatures deviceFeatures = {};
 
-    VkPhysicalDeviceDynamicRenderingFeatures dynamicRenderingFeature = {};
-    dynamicRenderingFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
-    dynamicRenderingFeature.dynamicRendering = VK_TRUE;
+    VkDeviceCreateInfo dCreateInfo;
+    dCreateInfo.pNext = nullptr;
+    dCreateInfo.enabledExtensionCount = sizeof(deviceExtensions) / sizeof(deviceExtensions[0]);
+    dCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    dCreateInfo.enabledLayerCount = 0;
+    dCreateInfo.flags = 0;
+    dCreateInfo.ppEnabledExtensionNames = deviceExtensions;
+    dCreateInfo.ppEnabledLayerNames = nullptr;
+    dCreateInfo.pEnabledFeatures = &deviceFeatures;
 
-    VkDeviceCreateInfo deviceCreateInfo = {};
-    deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    deviceCreateInfo.pNext = &dynamicRenderingFeature;
-
-    deviceCreateInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
-    deviceCreateInfo.pQueueCreateInfos = queueCreateInfos.data();
-
-    deviceCreateInfo.pEnabledFeatures = &deviceFeatures;
-
-    deviceCreateInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
-    deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
-
-    deviceCreateInfo.enabledLayerCount = 0;
-
-    VkDevice device = VK_NULL_HANDLE;
-    if (vkCreateDevice(physicalDevice, &deviceCreateInfo, nullptr, &device) != VK_SUCCESS) {
-        std::cerr << "Failed to create logical device!" << std::endl;
-        SDL_Vulkan_DestroySurface(instance, surface, nullptr);
-        vkDestroyInstance(instance, nullptr);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return -1;
+    if (graphicsIndex == presentIndex) {
+        dCreateInfo.pQueueCreateInfos = &dqCreateInfo[0];
+        dCreateInfo.queueCreateInfoCount = 1;
     }
-    std::cout << "VkDevice (Logical Device) created successfully!" << std::endl;
+    else {
+        dCreateInfo.pQueueCreateInfos = dqCreateInfo;
+        dCreateInfo.queueCreateInfoCount = 2;
+    }
+
+    result = vkCreateDevice(physicalDevice, &dCreateInfo, nullptr, &device);
+    CheckError(result, "Create Logical Device");
 
     VkQueue graphicsQueue;
     VkQueue presentQueue;
-    vkGetDeviceQueue(device, graphicsFamilyIndex, 0, &graphicsQueue);
-    vkGetDeviceQueue(device, presentFamilyIndex, 0, &presentQueue);
 
+    vkGetDeviceQueue(device, graphicsIndex, 0, &graphicsQueue);
+    vkGetDeviceQueue(device, presentIndex, 0, &presentQueue);
+
+    /*SwapChain and ImageView---------------------------------------------------------------------------------*/
     VkSurfaceCapabilitiesKHR capabilities;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &capabilities);
 
-    uint32_t formatCount;
+    //Format
+    unsigned int formatCount;
     vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr);
-    std::vector<VkSurfaceFormatKHR> formats(formatCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, formats.data());
+
+    const unsigned int formatsNum = formatCount;
+    VkSurfaceFormatKHR formats[formatsNum];
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, formats);
 
     VkSurfaceFormatKHR surfaceFormat = formats[0];
-    for (size_t i = 0; i < formats.size(); ++i) {
-        if (formats[i].format == VK_FORMAT_B8G8R8A8_SRGB &&
+    for (unsigned int i = 0; i < formatCount; i++) {
+        if (formats[i].format == VK_FORMAT_R8G8B8A8_SRGB &&
             formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
             surfaceFormat = formats[i];
-            break;
         }
     }
 
-    uint32_t presentModeCount;
+    //Present Mode
+    unsigned int presentModeCount;
     vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr);
-    std::vector<VkPresentModeKHR> presentModes(presentModeCount);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data());
 
-    VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
-    for (size_t i = 0; i < presentModes.size(); ++i) {
+    const unsigned int presentModesNum = presentModeCount;
+    VkPresentModeKHR presentModes[presentModesNum];
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes);
+
+    VkPresentModeKHR surfacePresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    for (unsigned int i = 0;i < presentModeCount; i++) {
         if (presentModes[i] == VK_PRESENT_MODE_MAILBOX_KHR) {
-            presentMode = presentModes[i];
-            break;
+            surfacePresentMode = presentModes[i];
         }
     }
 
-    VkExtent2D swapchainExtent = capabilities.currentExtent;
-    if (capabilities.currentExtent.width == 0xFFFFFFFFu) {
-        int width = 0, height = 0;
-        SDL_GetWindowSizeInPixels(window, &width, &height);
+    //Extent
+    VkExtent2D spExtent = capabilities.currentExtent;
+    spExtent.width = window_width;
+    spExtent.height = window_height;
 
-        uint32_t targetWidth = static_cast<uint32_t>(width);
-        uint32_t targetHeight = static_cast<uint32_t>(height);
-
-        // C++11 兼容写法：用 std::max 和 std::min 替代 std::clamp
-        swapchainExtent.width = std::max(capabilities.minImageExtent.width,
-                                         std::min(targetWidth, capabilities.maxImageExtent.width));
-        swapchainExtent.height = std::max(capabilities.minImageExtent.height,
-                                          std::min(targetHeight, capabilities.maxImageExtent.height));
-    }
-
-    uint32_t imageCount = capabilities.minImageCount + 1;
+    unsigned int imageCount = capabilities.minImageCount + 1;
     if (capabilities.maxImageCount > 0 && imageCount > capabilities.maxImageCount) {
         imageCount = capabilities.maxImageCount;
     }
 
-    VkSwapchainCreateInfoKHR swapchainCreateInfo = {};
-    swapchainCreateInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    swapchainCreateInfo.surface = surface;
+    //SwapChain
+    VkSwapchainCreateInfoKHR spCreateInfo;
+    spCreateInfo.pNext = nullptr;
+    spCreateInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    spCreateInfo.flags = 0;
+    spCreateInfo.minImageCount = imageCount;
+    spCreateInfo.clipped = VK_TRUE;
+    spCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    spCreateInfo.imageArrayLayers = 1;
+    spCreateInfo.imageColorSpace = surfaceFormat.colorSpace;
+    spCreateInfo.imageExtent = spExtent;
+    spCreateInfo.imageFormat = surfaceFormat.format;
 
-    swapchainCreateInfo.minImageCount = imageCount;
-    swapchainCreateInfo.imageFormat = surfaceFormat.format;
-    swapchainCreateInfo.imageColorSpace = surfaceFormat.colorSpace;
-    swapchainCreateInfo.imageExtent = swapchainExtent;
-    swapchainCreateInfo.imageArrayLayers = 1;
-    swapchainCreateInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-
-    uint32_t gIdx = static_cast<uint32_t>(graphicsFamilyIndex);
-    uint32_t pIdx = static_cast<uint32_t>(presentFamilyIndex);
-    uint32_t queueFamilyIndices[2] = { gIdx, pIdx };
-
-    if (graphicsFamilyIndex != presentFamilyIndex) {
-        swapchainCreateInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
-        swapchainCreateInfo.queueFamilyIndexCount = 2;
-        swapchainCreateInfo.pQueueFamilyIndices = queueFamilyIndices; // 类型完美匹配 const uint32_t*
-    } else {
-        swapchainCreateInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    uint32_t queueFamilyIndices[2] = {graphicsIndex, presentIndex};
+    if (graphicsIndex != presentIndex) {
+        spCreateInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+        spCreateInfo.queueFamilyIndexCount = 2;
+        spCreateInfo.pQueueFamilyIndices = queueFamilyIndices;
+    }
+    else {
+        spCreateInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     }
 
-    swapchainCreateInfo.preTransform = capabilities.currentTransform;
-    swapchainCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    swapchainCreateInfo.presentMode = presentMode;
-    swapchainCreateInfo.clipped = VK_TRUE;
-    swapchainCreateInfo.oldSwapchain = VK_NULL_HANDLE;
+    spCreateInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    spCreateInfo.oldSwapchain = VK_NULL_HANDLE;
+    spCreateInfo.presentMode = surfacePresentMode;
+    spCreateInfo.preTransform = capabilities.currentTransform;
+    spCreateInfo.surface = surface;
 
-    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(device, &swapchainCreateInfo, nullptr, &swapchain) != VK_SUCCESS) {
-        std::cerr << "Failed to create Swapchain!" << std::endl;
-        return -1;
-    }
-    std::cout << "VkSwapchainKHR created successfully!" << std::endl;
+    VkSwapchainKHR swapChain;
+    result = vkCreateSwapchainKHR(device, &spCreateInfo, nullptr, &swapChain);
+    CheckError(result, "Create Swap Chain");
 
-    vkGetSwapchainImagesKHR(device, swapchain, &imageCount, nullptr);
-    std::vector<VkImage> swapchainImages(imageCount);
-    vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapchainImages.data());
+    /*Image View*/
+    vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr);
 
-    std::vector<VkImageView> swapchainImageViews(imageCount);
-    for (size_t i = 0; i < swapchainImages.size(); ++i) {
-        VkImageViewCreateInfo viewInfo = {};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = swapchainImages[i];
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = surfaceFormat.format;
+    const unsigned int imagesNum = imageCount;
+    VkImage spImages[imagesNum];
+    vkGetSwapchainImagesKHR(device, swapChain, &imageCount, spImages);
 
-        viewInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
-        viewInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
-        viewInfo.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
-        viewInfo.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+    VkImageView spImagesView[imagesNum];
+    for (unsigned int i = 0;i < imageCount; i++) {
+        VkImageViewCreateInfo ivCreateInfo;
+        ivCreateInfo.pNext = nullptr;
+        ivCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        ivCreateInfo.flags = 0;
+        ivCreateInfo.format = surfaceFormat.format;
+        ivCreateInfo.image = spImages[i];
+        ivCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
 
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.baseMipLevel = 0;
-        viewInfo.subresourceRange.levelCount = 1;
-        viewInfo.subresourceRange.baseArrayLayer = 0;
-        viewInfo.subresourceRange.layerCount = 1;
+        ivCreateInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ivCreateInfo.subresourceRange.baseMipLevel = 0;
+        ivCreateInfo.subresourceRange.levelCount = 1;
+        ivCreateInfo.subresourceRange.baseArrayLayer = 0;
+        ivCreateInfo.subresourceRange.layerCount = 1;
 
-        if (vkCreateImageView(device, &viewInfo, nullptr, &swapchainImageViews[i]) != VK_SUCCESS) {
-            std::cerr << "Failed to create Image View for index " << i << "!" << std::endl;
-            return -1;
-        }
-    }
-    std::cout << "Created " << swapchainImageViews.size() << " VkImageViews successfully!" << std::endl;
+        ivCreateInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+        ivCreateInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+        ivCreateInfo.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+        ivCreateInfo.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
 
-    VkCommandPoolCreateInfo poolInfo = {};
-    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    poolInfo.queueFamilyIndex = static_cast<uint32_t>(graphicsFamilyIndex);
-
-    VkCommandPool commandPool = VK_NULL_HANDLE;
-    if (vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool) != VK_SUCCESS) {
-        std::cerr << "Failed to create Command Pool!" << std::endl;
-        return -1;
+        result = vkCreateImageView(device, &ivCreateInfo, nullptr, &spImagesView[i]);
+        CheckError(result, "Create Swap Chain Image View " + std::to_string(i));
     }
 
-    VkCommandBufferAllocateInfo allocInfo = {};
-    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocInfo.commandPool = commandPool;
-    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocInfo.commandBufferCount = 1;
+    /*Command Pool*/
+    VkCommandPool commandPool;
 
-    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-    if (vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer) != VK_SUCCESS) {
-        std::cerr << "Failed to allocate Command Buffer!" << std::endl;
-        return -1;
-    }
+    VkCommandPoolCreateInfo cpCreateInfo;
+    cpCreateInfo.pNext = nullptr;
+    cpCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpCreateInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpCreateInfo.queueFamilyIndex = graphicsIndex;
 
-    VkSemaphoreCreateInfo semaphoreInfo = {};
-    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    result = vkCreateCommandPool(device, &cpCreateInfo, nullptr, &commandPool);
+    CheckError(result, "Create Command Pool");
 
-    VkFenceCreateInfo fenceInfo = {};
-    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    VkCommandBuffer commandBuffer;
 
-    VkSemaphore imageAvailableSemaphore = VK_NULL_HANDLE;
-    VkSemaphore renderFinishedSemaphore = VK_NULL_HANDLE;
-    VkFence inFlightFence = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo cbaInfo;
+    cbaInfo.pNext = nullptr;
+    cbaInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbaInfo.commandBufferCount = 1;
+    cbaInfo.commandPool = commandPool;
+    cbaInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 
-    if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailableSemaphore) != VK_SUCCESS ||
-        vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphore) != VK_SUCCESS ||
-        vkCreateFence(device, &fenceInfo, nullptr, &inFlightFence) != VK_SUCCESS) {
-        std::cerr << "Failed to create synchronization objects!" << std::endl;
-        return -1;
-    }
+    result = vkAllocateCommandBuffers(device, &cbaInfo, &commandBuffer);
+    CheckError(result, "Create Command Buffer");
+
+    /*CPU and GPU Semaphore, Fence*/
+    VkSemaphore imageSem, renderSem;
+    VkFence flightFen;
+
+    VkSemaphoreCreateInfo semCreateInfo;
+    semCreateInfo.pNext = nullptr;
+    semCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    semCreateInfo.flags = 0;
+
+    VkFenceCreateInfo fenCreateInfo;
+    fenCreateInfo.pNext = nullptr;
+    fenCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fenCreateInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+
+    result = vkCreateSemaphore(device, &semCreateInfo, nullptr, &imageSem);
+    CheckError(result, "Create ImageSem");
+
+    result = vkCreateSemaphore(device, &semCreateInfo, nullptr, &renderSem);
+    CheckError(result, "Create renderSem");
+
+    result = vkCreateFence(device, &fenCreateInfo, nullptr, &flightFen);
+    CheckError(result, "Create flightFen");
 
     auto transitionImageLayout = [](VkCommandBuffer cmd, VkImage img, VkImageLayout oldLayout, VkImageLayout newLayout) {
         VkImageMemoryBarrier barrier = {};
@@ -383,80 +362,50 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        vkWaitForFences(device, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
-        vkResetFences(device, 1, &inFlightFence);
+        vkWaitForFences(device, 1, &flightFen, VK_TRUE, UINT64_MAX);
+        vkResetFences(device, 1, &flightFen);
 
-        uint32_t imageIndex = 0;
-        vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+        uint32_t imageIndex;
+        vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageSem, VK_NULL_HANDLE, &imageIndex);
 
         vkResetCommandBuffer(commandBuffer, 0);
 
-        VkCommandBufferBeginInfo beginInfo = {};
-        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        vkBeginCommandBuffer(commandBuffer, &beginInfo);
+        VkCommandBufferBeginInfo cbbInfo = {};
+        cbbInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        vkBeginCommandBuffer(commandBuffer, &cbbInfo);
 
-        transitionImageLayout(commandBuffer, swapchainImages[imageIndex],
-                              VK_IMAGE_LAYOUT_UNDEFINED,
-                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-
-        VkClearValue clearValue;
-        clearValue.color.float32[0] = 0.2f;
-        clearValue.color.float32[1] = 0.4f;
-        clearValue.color.float32[2] = 0.8f;
-        clearValue.color.float32[3] = 1.0f;
-
-        VkRenderingAttachmentInfo colorAttachment = {};
-        colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAttachment.imageView = swapchainImageViews[imageIndex];
-        colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; // 核心：执行清屏！
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // 保留清屏后的颜色
-        colorAttachment.clearValue = clearValue;
-
-        VkRenderingInfo renderingInfo = {};
-        renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-        renderingInfo.renderArea.offset.x = 0;
-        renderingInfo.renderArea.offset.y = 0;
-        renderingInfo.renderArea.extent = swapchainExtent;
-        renderingInfo.layerCount = 1;
-        renderingInfo.colorAttachmentCount = 1;
-        renderingInfo.pColorAttachments = &colorAttachment;
-
-        vkCmdBeginRendering(commandBuffer, &renderingInfo);
-        vkCmdEndRendering(commandBuffer);
-
-        transitionImageLayout(commandBuffer, swapchainImages[imageIndex],
-                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        transitionImageLayout(commandBuffer, spImages[imageIndex], VK_IMAGE_LAYOUT_UNDEFINED,
+                                                                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
         vkEndCommandBuffer(commandBuffer);
 
+        VkSemaphore waitSem[1] = {imageSem};
+        VkSemaphore signalSem[1] = { renderSem };
+        VkPipelineStageFlags waitStages[1] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+
         VkSubmitInfo submitInfo = {};
         submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-
-        VkSemaphore waitSemaphores[1] = { imageAvailableSemaphore };
-        VkPipelineStageFlags waitStages[1] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
         submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = waitSemaphores;
+        submitInfo.pWaitSemaphores = waitSem;
         submitInfo.pWaitDstStageMask = waitStages;
-
         submitInfo.commandBufferCount = 1;
         submitInfo.pCommandBuffers = &commandBuffer;
-
-        VkSemaphore signalSemaphores[1] = { renderFinishedSemaphore };
         submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = signalSemaphores;
+        submitInfo.pSignalSemaphores = signalSem;
 
-        vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFence);
+        if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, flightFen) != VK_SUCCESS) {
+            std::cout << "Failed to queue submit" << std::endl;
+        }
 
+        VkSwapchainKHR swapchains[1] = {swapChain};
         VkPresentInfoKHR presentInfo = {};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = signalSemaphores;
+        presentInfo.pWaitSemaphores = signalSem;
 
-        VkSwapchainKHR swapchains[1] = { swapchain };
         presentInfo.swapchainCount = 1;
         presentInfo.pSwapchains = swapchains;
+
         presentInfo.pImageIndices = &imageIndex;
 
         vkQueuePresentKHR(presentQueue, &presentInfo);
@@ -464,16 +413,16 @@ int main(int argc, char* argv[]) {
 
     vkDeviceWaitIdle(device);
 
-    vkDestroySemaphore(device, imageAvailableSemaphore, nullptr);
-    vkDestroySemaphore(device, renderFinishedSemaphore, nullptr);
-    vkDestroyFence(device, inFlightFence, nullptr);
+    vkDestroySemaphore(device, imageSem, nullptr);
+    vkDestroySemaphore(device, renderSem, nullptr);
+    vkDestroyFence(device, flightFen, nullptr);
     vkDestroyCommandPool(device, commandPool, nullptr);
 
-    for (auto imageView : swapchainImageViews) {
+    for (auto imageView : spImagesView) {
         vkDestroyImageView(device, imageView, nullptr);
     }
-    vkDestroySwapchainKHR(device, swapchain, nullptr);
 
+    vkDestroySwapchainKHR(device, swapChain, nullptr);
     vkDestroyDevice(device, nullptr);
     SDL_Vulkan_DestroySurface(instance, surface, nullptr);
     vkDestroyInstance(instance, nullptr);
@@ -481,4 +430,13 @@ int main(int argc, char* argv[]) {
     SDL_Quit();
 
     return 0;
+}
+
+void CheckError(VkResult result, std::string message) {
+    if (result != VK_SUCCESS) {
+        std::cout << "Failed to " << message << "!" << std::endl;
+    }
+    else {
+        std::cout << message << " Successfully!" << std::endl;
+    }
 }
