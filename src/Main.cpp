@@ -5,6 +5,8 @@
 #include <vulkan/vulkan.h>
 
 void CheckError(VkResult result, std::string message);
+const char* ReadFile(std::string file, long *size);
+VkShaderModule CreateShader(VkDevice device, const char* code, long size);
 
 int main(int argc, char* argv[]) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -321,37 +323,176 @@ int main(int argc, char* argv[]) {
     result = vkCreateFence(device, &fenCreateInfo, nullptr, &flightFen);
     CheckError(result, "Create flightFen");
 
-    auto transitionImageLayout = [](VkCommandBuffer cmd, VkImage img, VkImageLayout oldLayout, VkImageLayout newLayout) {
-        VkImageMemoryBarrier barrier = {};
-        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barrier.oldLayout = oldLayout;
-        barrier.newLayout = newLayout;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = img;
-        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        barrier.subresourceRange.baseMipLevel = 0;
-        barrier.subresourceRange.levelCount = 1;
-        barrier.subresourceRange.baseArrayLayer = 0;
-        barrier.subresourceRange.layerCount = 1;
+    /*--------------------------Shader---------------------------------------------------------------*/
 
-        VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    long vertexSize, fragmentSize;
 
-        if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED && newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-            barrier.srcAccessMask = 0;
-            barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-            dstStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        } else if (oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
-            barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            barrier.dstAccessMask = 0;
-            srcStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-        }
+    const char* vertexCode = ReadFile("shaders/vert.spv", &vertexSize);
+    const char* fragmentCode = ReadFile("shaders/frag.spv", &fragmentSize);
 
-        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    VkShaderModule vertexMod = CreateShader(device, vertexCode, vertexSize);
+    VkShaderModule fragmentMod = CreateShader(device, fragmentCode, fragmentSize);
+
+    VkPipelineShaderStageCreateInfo vssInfo = {};
+    vssInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    vssInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
+    vssInfo.module = vertexMod;
+    vssInfo.pName = "main";
+
+    VkPipelineShaderStageCreateInfo fssInfo = {};
+    fssInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    fssInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    fssInfo.module = fragmentMod;
+    fssInfo.pName = "main";
+
+    VkPipelineShaderStageCreateInfo shaderStages[2] = {vssInfo, fssInfo};
+
+    //Render Pass
+    VkAttachmentDescription colorAttachment = {};
+    colorAttachment.format = surfaceFormat.format;
+    colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkAttachmentReference colorAttachRef = {};
+    colorAttachRef.attachment = 0;
+    colorAttachRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription spDes = {};
+    spDes.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    spDes.colorAttachmentCount = 1;
+    spDes.pColorAttachments = &colorAttachRef;
+
+    VkSubpassDependency spDep = {};
+    spDep.srcSubpass = VK_SUBPASS_EXTERNAL;
+    spDep.dstSubpass = 0;
+    spDep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    spDep.srcAccessMask = 0;
+    spDep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    spDep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    VkRenderPassCreateInfo rpCreateInfo = {};
+    rpCreateInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpCreateInfo.attachmentCount = 1;
+    rpCreateInfo.pAttachments = &colorAttachment;
+    rpCreateInfo.subpassCount = 1;
+    rpCreateInfo.pSubpasses = &spDes;
+    rpCreateInfo.dependencyCount = 1;
+    rpCreateInfo.pDependencies = &spDep;
+
+    VkRenderPass renderPass;
+    result = vkCreateRenderPass(device, &rpCreateInfo, nullptr, &renderPass);
+    CheckError(result, "Create Render Pass");
+
+    /*-----------------------Pipeline---------------------------*/
+
+    VkPipelineVertexInputStateCreateInfo vertexInputCreateInfo = {};
+    vertexInputCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertexInputCreateInfo.vertexAttributeDescriptionCount = 0;
+    vertexInputCreateInfo.vertexBindingDescriptionCount = 0;
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+    VkDynamicState dynamicStates[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR
     };
+
+    VkPipelineDynamicStateCreateInfo dynaStateCreateInfo = {};
+    dynaStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynaStateCreateInfo.dynamicStateCount = sizeof(dynamicStates) / sizeof(dynamicStates[0]);
+    dynaStateCreateInfo.pDynamicStates = dynamicStates;
+
+    VkPipelineViewportStateCreateInfo viewportCreateInfo = {};
+    viewportCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportCreateInfo.viewportCount = 1;
+    viewportCreateInfo.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rasterCreateInfo = {};
+    rasterCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterCreateInfo.depthClampEnable = VK_FALSE;
+    rasterCreateInfo.rasterizerDiscardEnable = VK_FALSE;
+    rasterCreateInfo.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterCreateInfo.lineWidth = 1.0f;
+    rasterCreateInfo.cullMode = VK_CULL_MODE_BACK_BIT;
+    rasterCreateInfo.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rasterCreateInfo.depthBiasEnable = VK_FALSE;
+
+    VkPipelineMultisampleStateCreateInfo multisampleCreateInfo = {};
+    multisampleCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisampleCreateInfo.sampleShadingEnable = VK_FALSE;
+    multisampleCreateInfo.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineColorBlendAttachmentState colorBlendAttachment{};
+    colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    colorBlendAttachment.blendEnable = VK_FALSE;
+
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlending.logicOpEnable = VK_FALSE;
+    colorBlending.attachmentCount = 1;
+    colorBlending.pAttachments = &colorBlendAttachment;
+
+    VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pipelineLayoutInfo.setLayoutCount = 0;
+    pipelineLayoutInfo.pushConstantRangeCount = 0;
+
+    VkPipelineLayout pipelineLayout;
+    result = vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout);
+    CheckError(result, "Create Pipeline Layout");
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = 2;
+    pipelineInfo.pStages = shaderStages;
+    pipelineInfo.pVertexInputState = &vertexInputCreateInfo;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportCreateInfo;
+    pipelineInfo.pRasterizationState = &rasterCreateInfo;
+    pipelineInfo.pMultisampleState = &multisampleCreateInfo;
+    pipelineInfo.pDepthStencilState = nullptr;
+    pipelineInfo.pColorBlendState = &colorBlending;
+    pipelineInfo.pDynamicState = &dynaStateCreateInfo;
+    pipelineInfo.layout = pipelineLayout;
+    pipelineInfo.renderPass = renderPass;
+    pipelineInfo.subpass = 0;
+
+    VkPipeline graphicsPipeline;
+    result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline);
+    CheckError(result, "Create Graphics Pipeline");
+
+    vkDestroyShaderModule(device, vertexMod, nullptr);
+    vkDestroyShaderModule(device, fragmentMod, nullptr);
+
+    /*--------Frame Buffers---------*/
+    VkFramebuffer frameBuffers[imagesNum];
+
+    for (unsigned int i = 0; i < imagesNum; i++) {
+        VkImageView attachments[] = {
+            spImagesView[i]
+        };
+
+        VkFramebufferCreateInfo framebufferInfo{};
+        framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        framebufferInfo.renderPass = renderPass;
+        framebufferInfo.attachmentCount = 1;
+        framebufferInfo.pAttachments = attachments;
+        framebufferInfo.width = spExtent.width;
+        framebufferInfo.height = spExtent.height;
+        framebufferInfo.layers = 1;
+
+        result = vkCreateFramebuffer(device, &framebufferInfo, nullptr, &frameBuffers[i]);
+        CheckError(result, "Create Framebuffer " + std::to_string(i));
+    }
 
     SDL_Event event;
     bool run = true;
@@ -374,8 +515,38 @@ int main(int argc, char* argv[]) {
         cbbInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         vkBeginCommandBuffer(commandBuffer, &cbbInfo);
 
-        transitionImageLayout(commandBuffer, spImages[imageIndex], VK_IMAGE_LAYOUT_UNDEFINED,
-                                                                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        VkRenderPassBeginInfo renderPassInfo{};
+        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        renderPassInfo.renderPass = renderPass;
+        renderPassInfo.framebuffer = frameBuffers[imageIndex];
+        renderPassInfo.renderArea.offset = { 0, 0 };
+        renderPassInfo.renderArea.extent = spExtent;
+
+        VkClearValue clearColor = { {{0.0f, 0.0f, 0.0f, 1.0f}} };
+        renderPassInfo.clearValueCount = 1;
+        renderPassInfo.pClearValues = &clearColor;
+
+        vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline);
+
+        VkViewport viewport{};
+        viewport.x = 0.0f;
+        viewport.y = 0.0f;
+        viewport.width = static_cast<float>(spExtent.width);
+        viewport.height = static_cast<float>(spExtent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+
+        VkRect2D scissor{};
+        scissor.offset = { 0, 0 };
+        scissor.extent = spExtent;
+        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+
+        vkCmdEndRenderPass(commandBuffer);
 
         vkEndCommandBuffer(commandBuffer);
 
@@ -409,9 +580,22 @@ int main(int argc, char* argv[]) {
         presentInfo.pImageIndices = &imageIndex;
 
         vkQueuePresentKHR(presentQueue, &presentInfo);
+
     }
 
     vkDeviceWaitIdle(device);
+
+    for (auto framebuffer : frameBuffers) {
+        vkDestroyFramebuffer(device, framebuffer, nullptr);
+    }
+
+    vkDestroyPipeline(device, graphicsPipeline, nullptr);
+    vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+
+    vkDestroyRenderPass(device, renderPass, nullptr);
+
+    free((void*)vertexCode);
+    free((void*)fragmentCode);
 
     vkDestroySemaphore(device, imageSem, nullptr);
     vkDestroySemaphore(device, renderSem, nullptr);
@@ -439,4 +623,39 @@ void CheckError(VkResult result, std::string message) {
     else {
         std::cout << message << " Successfully!" << std::endl;
     }
+}
+
+const char* ReadFile(std::string file, long *outSize) {
+    FILE *fp = fopen(file.c_str(), "rb");
+    if (!fp) {
+        std::cout << "Failed to open file: " << file << std::endl;
+        return NULL;
+    }
+
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    rewind(fp);
+
+    void* buffer = malloc(size);
+
+    size_t read_count = fread(buffer, 1, size, fp);
+
+    *outSize = size;
+
+    fclose(fp);
+    return (const char*)buffer;
+}
+
+VkShaderModule CreateShader(VkDevice device, const char* code, long size) {
+    VkShaderModuleCreateInfo smCreateInfo = {};
+    smCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    smCreateInfo.codeSize = size;
+    smCreateInfo.pCode = reinterpret_cast<const uint32_t*>(code);
+
+    VkShaderModule shaderMod;
+
+    VkResult result = vkCreateShaderModule(device, &smCreateInfo, nullptr, &shaderMod);
+    CheckError(result, "Create Shader Module, Size: " + std::to_string(size));
+
+    return shaderMod;
 }
