@@ -4,9 +4,21 @@
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 
+typedef struct Vertex
+{
+    float position[3];
+    float color[3];
+
+} Vertex;
+
 void CheckError(VkResult result, std::string message);
 const char* ReadFile(std::string file, long *size);
 VkShaderModule CreateShader(VkDevice device, const char* code, long size);
+
+uint32_t FindMemoryType(VkPhysicalDevice physicalDevice, uint32_t typeFilter, VkMemoryPropertyFlags properties);
+void CreateAndAllocateBuffer(VkDevice device,VkPhysicalDevice physicalDevice, 
+                  VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,
+                  VkBuffer* buffer, VkDeviceMemory* bufferMemory);
 
 int main(int argc, char* argv[]) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -323,30 +335,6 @@ int main(int argc, char* argv[]) {
     result = vkCreateFence(device, &fenCreateInfo, nullptr, &flightFen);
     CheckError(result, "Create flightFen");
 
-    /*--------------------------Shader---------------------------------------------------------------*/
-
-    long vertexSize, fragmentSize;
-
-    const char* vertexCode = ReadFile("shaders/vert.spv", &vertexSize);
-    const char* fragmentCode = ReadFile("shaders/frag.spv", &fragmentSize);
-
-    VkShaderModule vertexMod = CreateShader(device, vertexCode, vertexSize);
-    VkShaderModule fragmentMod = CreateShader(device, fragmentCode, fragmentSize);
-
-    VkPipelineShaderStageCreateInfo vssInfo = {};
-    vssInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    vssInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    vssInfo.module = vertexMod;
-    vssInfo.pName = "main";
-
-    VkPipelineShaderStageCreateInfo fssInfo = {};
-    fssInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    fssInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    fssInfo.module = fragmentMod;
-    fssInfo.pName = "main";
-
-    VkPipelineShaderStageCreateInfo shaderStages[2] = {vssInfo, fssInfo};
-
     //Render Pass
     VkAttachmentDescription colorAttachment = {};
     colorAttachment.format = surfaceFormat.format;
@@ -453,7 +441,6 @@ int main(int argc, char* argv[]) {
     VkGraphicsPipelineCreateInfo pipelineInfo{};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     pipelineInfo.stageCount = 2;
-    pipelineInfo.pStages = shaderStages;
     pipelineInfo.pVertexInputState = &vertexInputCreateInfo;
     pipelineInfo.pInputAssemblyState = &inputAssembly;
     pipelineInfo.pViewportState = &viewportCreateInfo;
@@ -465,13 +452,6 @@ int main(int argc, char* argv[]) {
     pipelineInfo.layout = pipelineLayout;
     pipelineInfo.renderPass = renderPass;
     pipelineInfo.subpass = 0;
-
-    VkPipeline graphicsPipeline;
-    result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline);
-    CheckError(result, "Create Graphics Pipeline");
-
-    vkDestroyShaderModule(device, vertexMod, nullptr);
-    vkDestroyShaderModule(device, fragmentMod, nullptr);
 
     /*--------Frame Buffers---------*/
     VkFramebuffer frameBuffers[imagesNum];
@@ -493,6 +473,195 @@ int main(int argc, char* argv[]) {
         result = vkCreateFramebuffer(device, &framebufferInfo, nullptr, &frameBuffers[i]);
         CheckError(result, "Create Framebuffer " + std::to_string(i));
     }
+
+     /*----------------------------Vertices And Indices------------------------------------------------------*/
+    Vertex vertices[4] = {
+    {{-0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+    {{ 0.5f,  0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+    {{ 0.5f, -0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+    {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}}
+    };
+
+    unsigned int indices[6] = {
+    0, 2, 1,
+    0, 3, 2
+    };
+
+    VkDeviceSize verticesSize = 4 * sizeof(Vertex);
+    VkDeviceSize indicesSize = 6 * sizeof(unsigned int);
+
+    VkBuffer tempBuffer;
+    VkDeviceMemory tempBufferMemory;
+
+    //Temp Vertex Buffer
+    CreateAndAllocateBuffer(device,physicalDevice, 
+                  verticesSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                  &tempBuffer, &tempBufferMemory);
+
+    void* data;
+    vkMapMemory(device, tempBufferMemory, 0, verticesSize, 0, &data);
+    memcpy(data, vertices, (size_t)verticesSize);
+    vkUnmapMemory(device, tempBufferMemory);
+
+    VkBuffer vertexBuffer;
+    VkDeviceMemory vertexBufferMemory;
+
+    //Vertex Buffer
+    CreateAndAllocateBuffer(device,physicalDevice, 
+                  verticesSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                  &vertexBuffer, &vertexBufferMemory);
+
+    //Begin Copy Command
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandPool = commandPool;
+    allocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer tempCommandBuffer;
+    vkAllocateCommandBuffers(device, &allocInfo, &tempCommandBuffer);
+
+    VkCommandBufferBeginInfo tempBeginInfo{};
+    tempBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    tempBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    vkBeginCommandBuffer(tempCommandBuffer, &tempBeginInfo);
+
+    VkBufferCopy copyRegion{};
+    copyRegion.size = verticesSize;
+    vkCmdCopyBuffer(tempCommandBuffer, tempBuffer, vertexBuffer, 1, &copyRegion);
+
+    //End Copy Command
+    vkEndCommandBuffer(tempCommandBuffer);
+
+    VkSubmitInfo tempSubmitInfo{};
+    tempSubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    tempSubmitInfo.commandBufferCount = 1;
+    tempSubmitInfo.pCommandBuffers = &tempCommandBuffer;
+
+    VkFence tempFence;
+    VkFenceCreateInfo tempFenceInfo{};
+    tempFenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    vkCreateFence(device, &tempFenceInfo, nullptr, &tempFence);
+
+    vkQueueSubmit(graphicsQueue, 1, &tempSubmitInfo, tempFence);
+    vkWaitForFences(device, 1, &tempFence, VK_TRUE, UINT64_MAX);
+
+    vkDestroyFence(device, tempFence, nullptr);
+    vkFreeCommandBuffers(device, commandPool, 1, &tempCommandBuffer);
+
+    vkDestroyBuffer(device, tempBuffer, nullptr);
+    vkFreeMemory(device, tempBufferMemory, nullptr);
+
+    //Temp Index Buffer
+    CreateAndAllocateBuffer(device,physicalDevice, 
+                  indicesSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                  &tempBuffer, &tempBufferMemory);
+
+    vkMapMemory(device, tempBufferMemory, 0, indicesSize, 0, &data);
+    memcpy(data, indices, (size_t)indicesSize);
+    vkUnmapMemory(device, tempBufferMemory);
+
+    VkBuffer indexBuffer;
+    VkDeviceMemory indexBufferMemory;
+
+    //Index Buffer
+    CreateAndAllocateBuffer(device,physicalDevice, 
+                  indicesSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                  &indexBuffer, &indexBufferMemory);
+
+    //Begin Copy Command
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandPool = commandPool;
+    allocInfo.commandBufferCount = 1;
+
+    vkAllocateCommandBuffers(device, &allocInfo, &tempCommandBuffer);
+
+    tempBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    tempBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    vkBeginCommandBuffer(tempCommandBuffer, &tempBeginInfo);
+
+    copyRegion.size = indicesSize;
+    vkCmdCopyBuffer(tempCommandBuffer, tempBuffer, indexBuffer, 1, &copyRegion);
+
+    //End Copy Command
+    vkEndCommandBuffer(tempCommandBuffer);
+
+    tempSubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    tempSubmitInfo.commandBufferCount = 1;
+    tempSubmitInfo.pCommandBuffers = &tempCommandBuffer;
+
+    tempFenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    vkCreateFence(device, &tempFenceInfo, nullptr, &tempFence);
+
+    vkQueueSubmit(graphicsQueue, 1, &tempSubmitInfo, tempFence);
+    vkWaitForFences(device, 1, &tempFence, VK_TRUE, UINT64_MAX);
+
+    vkDestroyFence(device, tempFence, nullptr);
+    vkFreeCommandBuffers(device, commandPool, 1, &tempCommandBuffer);
+
+    vkDestroyBuffer(device, tempBuffer, nullptr);
+    vkFreeMemory(device, tempBufferMemory, nullptr);
+
+    /*--------------------------Shader---------------------------------------------------------------*/
+
+    long vertexSize, fragmentSize;
+
+    const char* vertexCode = ReadFile("shaders/vert.spv", &vertexSize);
+    const char* fragmentCode = ReadFile("shaders/frag.spv", &fragmentSize);
+
+    VkShaderModule vertexMod = CreateShader(device, vertexCode, vertexSize);
+    VkShaderModule fragmentMod = CreateShader(device, fragmentCode, fragmentSize);
+
+    VkPipelineShaderStageCreateInfo vssInfo = {};
+    vssInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    vssInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
+    vssInfo.module = vertexMod;
+    vssInfo.pName = "main";
+
+    VkPipelineShaderStageCreateInfo fssInfo = {};
+    fssInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    fssInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    fssInfo.module = fragmentMod;
+    fssInfo.pName = "main";
+
+    VkPipelineShaderStageCreateInfo shaderStages[2] = {vssInfo, fssInfo};
+
+    //ReBind Pipeline
+    VkVertexInputBindingDescription bindingDesc{};
+    bindingDesc.binding = 0;
+    bindingDesc.stride = sizeof(Vertex);
+    bindingDesc.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    VkVertexInputAttributeDescription attrDescs[2];
+
+    attrDescs[0].binding = 0;
+    attrDescs[0].location = 0;          
+    attrDescs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrDescs[0].offset = offsetof(Vertex, position);
+
+    attrDescs[1].binding = 0;    
+    attrDescs[1].location = 1;          
+    attrDescs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrDescs[1].offset = offsetof(Vertex, color);
+
+    vertexInputCreateInfo.vertexBindingDescriptionCount = 1;
+    vertexInputCreateInfo.pVertexBindingDescriptions = &bindingDesc;
+    vertexInputCreateInfo.vertexAttributeDescriptionCount = 2;
+    vertexInputCreateInfo.pVertexAttributeDescriptions = attrDescs;
+
+    pipelineInfo.pStages = shaderStages;
+    pipelineInfo.pVertexInputState = &vertexInputCreateInfo;
+
+    VkPipeline graphicsPipeline;
+    result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline);
+    CheckError(result, "Create Graphics Pipeline");
+
+
+    vkDestroyShaderModule(device, vertexMod, nullptr);
+    vkDestroyShaderModule(device, fragmentMod, nullptr);
 
     SDL_Event event;
     bool run = true;
@@ -544,7 +713,12 @@ int main(int argc, char* argv[]) {
         scissor.extent = spExtent;
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
-        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+        VkBuffer vertexBuffers[] = { vertexBuffer };
+        VkDeviceSize offsets[] = { 0 };
+        vkCmdBindVertexBuffers(commandBuffer, 0, 1, vertexBuffers, offsets);
+        vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+
+         vkCmdDrawIndexed(commandBuffer, 6, 1, 0, 0, 0);
 
         vkCmdEndRenderPass(commandBuffer);
 
@@ -584,6 +758,12 @@ int main(int argc, char* argv[]) {
     }
 
     vkDeviceWaitIdle(device);
+
+    vkDestroyBuffer(device, vertexBuffer, nullptr);
+    vkFreeMemory(device, vertexBufferMemory, nullptr);
+
+    vkDestroyBuffer(device, indexBuffer, nullptr);
+    vkFreeMemory(device, indexBufferMemory, nullptr);
 
     for (auto framebuffer : frameBuffers) {
         vkDestroyFramebuffer(device, framebuffer, nullptr);
@@ -659,3 +839,46 @@ VkShaderModule CreateShader(VkDevice device, const char* code, long size) {
 
     return shaderMod;
 }
+
+uint32_t FindMemoryType(VkPhysicalDevice physicalDevice, uint32_t typeFilter, VkMemoryPropertyFlags properties)
+{
+    VkPhysicalDeviceMemoryProperties memProperties;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
+
+    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
+        if ((typeFilter & (1 << i)) && 
+            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
+            return i;
+        }
+    }
+    throw std::runtime_error("No suitable memory type found!");
+}
+
+void CreateAndAllocateBuffer(VkDevice device,VkPhysicalDevice physicalDevice, 
+                  VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,
+                  VkBuffer* buffer, VkDeviceMemory* bufferMemory)
+{
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = size;                
+    bufferInfo.usage = usage; 
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;  
+
+    VkResult result = vkCreateBuffer(device, &bufferInfo, nullptr, buffer);
+    CheckError(result, "Create Buffer");
+
+    VkMemoryRequirements memRequirements;
+    vkGetBufferMemoryRequirements(device, *buffer, &memRequirements);
+
+    VkMemoryAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocInfo.allocationSize = memRequirements.size;
+    allocInfo.memoryTypeIndex = FindMemoryType(physicalDevice, memRequirements.memoryTypeBits, properties);
+
+    result = vkAllocateMemory(device, &allocInfo, nullptr, bufferMemory);
+    CheckError(result, "Allocate Memory");
+
+    vkBindBufferMemory(device, *buffer, *bufferMemory, 0);
+
+}
+

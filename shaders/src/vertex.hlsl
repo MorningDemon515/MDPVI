@@ -1,26 +1,11 @@
-struct VSOutput {
-    float4 Pos : SV_Position; 
-    float3 Color : COLOR0;    
-};
+#include "IO.hlsl"
 
-VSOutput main(uint vertexID : SV_VertexID)
+VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 {
-    VSOutput output;
+    VS_OUTPUT output;
 
-    float2 positions[3] = {
-        float2( 0.0, -0.5),  
-        float2( 0.5,  0.5),  
-        float2(-0.5,  0.5)   
-    };
-
-    float3 colors[3] = {
-        float3(1.0, 0.0, 0.0), 
-        float3(0.0, 1.0, 0.0), 
-        float3(0.0, 0.0, 1.0) 
-    };
-
-    output.Pos = float4(positions[vertexID], 0.0, 1.0);
-    output.Color = colors[vertexID];
+    output.position = float4(input.position, 1.0);
+    output.color = input.color;
 
     return output;
 }
