@@ -4,10 +4,14 @@
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
 typedef struct Vertex
 {
     float position[3];
     float color[3];
+    float texCoords[2];
 
 } Vertex;
 
@@ -49,6 +53,8 @@ int main(int argc, char* argv[]) {
     const char* const* validationNames = &validation;
 
     VkResult result;
+
+    stbi_set_flip_vertically_on_load(1);
 
     /*----------------------------Vulkan Instance and Surface-------------------------------------------*/
     VkInstance instance;
@@ -466,11 +472,11 @@ int main(int argc, char* argv[]) {
     }
 
     /*----------------------------Vertices And Indices------------------------------------------------------*/
-    Vertex vertices[9] = {
-    {{-0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
-    {{ 0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
-    {{ 0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
-    {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}}
+    Vertex vertices[4] = {
+    {{-0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}},
+    {{ 0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}},
+    {{ 0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}},
+    {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}}
     };
 
     unsigned int indices[6] = {
@@ -596,6 +602,173 @@ int main(int argc, char* argv[]) {
     vkDestroyBuffer(device, tempBuffer, nullptr);
     vkFreeMemory(device, tempBufferMemory, nullptr);
 
+    //-----------------------------Texture---------------------------------------- 
+    int texWidth, texHeight, texChannels;
+    stbi_uc* pixels = stbi_load("vulkan.jpeg", &texWidth, &texHeight, &texChannels, STBI_rgb_alpha);
+    VkDeviceSize imageSize = texWidth * texHeight * 4;
+
+    CreateAndAllocateBuffer(device, physicalDevice,
+        imageSize,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        &tempBuffer, &tempBufferMemory);
+
+    vkMapMemory(device, tempBufferMemory, 0, imageSize, 0, &data);
+    memcpy(data, pixels, (size_t)imageSize);
+    vkUnmapMemory(device, tempBufferMemory);
+
+    stbi_image_free(pixels);
+
+    VkImage textureImage;
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.extent.width = static_cast<uint32_t>(texWidth);
+    imageInfo.extent.height = static_cast<uint32_t>(texHeight);
+    imageInfo.extent.depth = 1;
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_SRGB; // 匹配 stb 加载的 RGBA
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+
+    result = vkCreateImage(device, &imageInfo, nullptr, &textureImage);
+    CheckError(result, "Create Texture Image");
+
+    VkMemoryRequirements texMemReqs;
+    vkGetImageMemoryRequirements(device, textureImage, &texMemReqs);
+
+    VkMemoryAllocateInfo texallocInfo{};
+    texallocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    texallocInfo.allocationSize = texMemReqs.size;
+    texallocInfo.memoryTypeIndex = FindMemoryType(physicalDevice, texMemReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+    VkDeviceMemory textureImageMemory;
+    result = vkAllocateMemory(device, &texallocInfo, nullptr, &textureImageMemory);
+    CheckError(result, "Allocate Texture Memory");
+
+    vkBindImageMemory(device, textureImage, textureImageMemory, 0);
+
+    VkCommandBufferAllocateInfo textempAllocInfo{};
+    textempAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    textempAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    textempAllocInfo.commandPool = commandPool;
+    textempAllocInfo.commandBufferCount = 1;
+
+    VkCommandBuffer textempCmdBuffer;
+    vkAllocateCommandBuffers(device, &textempAllocInfo, &textempCmdBuffer);
+
+    VkCommandBufferBeginInfo textempBegin{};
+    textempBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    textempBegin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(textempCmdBuffer, &textempBegin);
+
+    // UNDEFINED -> TRANSFER_DST_OPTIMAL
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = textureImage;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = 1;
+    barrier.srcAccessMask = 0;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    vkCmdPipelineBarrier(textempCmdBuffer,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+    VkBufferImageCopy texregion{};
+    texregion.bufferOffset = 0;
+    texregion.bufferRowLength = 0;
+    texregion.bufferImageHeight = 0;
+    texregion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    texregion.imageSubresource.mipLevel = 0;
+    texregion.imageSubresource.baseArrayLayer = 0;
+    texregion.imageSubresource.layerCount = 1;
+    texregion.imageOffset = { 0, 0, 0 };
+    texregion.imageExtent = { static_cast<uint32_t>(texWidth), static_cast<uint32_t>(texHeight), 1 };
+
+    vkCmdCopyBufferToImage(textempCmdBuffer, tempBuffer, textureImage,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &texregion);
+
+    // 4.3 TRANSFER_DST -> SHADER_READ_ONLY
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+    vkCmdPipelineBarrier(textempCmdBuffer,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+    vkEndCommandBuffer(textempCmdBuffer);
+
+    VkSubmitInfo texsubmitInfo{};
+    texsubmitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    texsubmitInfo.commandBufferCount = 1;
+    texsubmitInfo.pCommandBuffers = &textempCmdBuffer;
+
+    VkFence textempFence;
+    VkFenceCreateInfo texfenceInfo{};
+    texfenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    vkCreateFence(device, &texfenceInfo, nullptr, &textempFence);
+
+    vkQueueSubmit(graphicsQueue, 1, &texsubmitInfo, textempFence);
+    vkWaitForFences(device, 1, &textempFence, VK_TRUE, UINT64_MAX);
+
+    vkDestroyFence(device, textempFence, nullptr);
+    vkFreeCommandBuffers(device, commandPool, 1, &textempCmdBuffer);
+    vkDestroyBuffer(device, tempBuffer, nullptr);
+    vkFreeMemory(device, tempBufferMemory, nullptr);
+
+    VkImageView textureImageView;
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = textureImage;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
+    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    viewInfo.subresourceRange.baseMipLevel = 0;
+    viewInfo.subresourceRange.levelCount = 1;
+    viewInfo.subresourceRange.baseArrayLayer = 0;
+    viewInfo.subresourceRange.layerCount = 1;
+
+    result = vkCreateImageView(device, &viewInfo, nullptr, &textureImageView);
+    CheckError(result, "Create Texture Image View");
+
+    VkSampler textureSampler;
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.anisotropyEnable = VK_FALSE;
+    samplerInfo.maxAnisotropy = 1.0f;
+    samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+    samplerInfo.unnormalizedCoordinates = VK_FALSE;
+    samplerInfo.compareEnable = VK_FALSE;
+    samplerInfo.compareOp = VK_COMPARE_OP_ALWAYS;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    samplerInfo.mipLodBias = 0.0f;
+    samplerInfo.minLod = 0.0f;
+    samplerInfo.maxLod = 1.0f;
+
+    result = vkCreateSampler(device, &samplerInfo, nullptr, &textureSampler);
+    CheckError(result, "Create Texture Sampler");
+
     /*--------------------------Shader---------------------------------------------------------------*/
 
     long vertexSize, fragmentSize;
@@ -651,29 +824,36 @@ int main(int argc, char* argv[]) {
     memcpy(data, &transform.data[0][0], sizeof(Matrix));
     vkUnmapMemory(device, uniBufferMem);
 
-    VkDescriptorSetLayoutBinding layoutBinding = {};
-    layoutBinding.binding = 0;
-    layoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    layoutBinding.descriptorCount = 1;
-    layoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    VkDescriptorSetLayoutBinding layoutBinding[2] = {};
+    layoutBinding[0].binding = 0;
+    layoutBinding[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    layoutBinding[0].descriptorCount = 1;
+    layoutBinding[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+    layoutBinding[1].binding = 1;
+    layoutBinding[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    layoutBinding[1].descriptorCount = 1;
+    layoutBinding[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayout descLayout;
 
     VkDescriptorSetLayoutCreateInfo layoutCreateInfo = {};
     layoutCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutCreateInfo.bindingCount = 1;
-    layoutCreateInfo.pBindings = &layoutBinding;  
+    layoutCreateInfo.bindingCount = 2;
+    layoutCreateInfo.pBindings = layoutBinding;  
 
     vkCreateDescriptorSetLayout(device, &layoutCreateInfo, nullptr, &descLayout);
 
-    VkDescriptorPoolSize poolSize = {};
-    poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    poolSize.descriptorCount = 1;
+    VkDescriptorPoolSize poolSize[2] = {};
+    poolSize[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    poolSize[0].descriptorCount = 1;
+    poolSize[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSize[1].descriptorCount = 1;
 
     VkDescriptorPoolCreateInfo poolInfo = {};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;    
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = poolSize;    
     poolInfo.maxSets = 1;
 
     VkDescriptorPool descPool;
@@ -693,15 +873,27 @@ int main(int argc, char* argv[]) {
     bufferInfo.offset = 0;
     bufferInfo.range = sizeof(Matrix);
 
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descSet;       
-    write.dstBinding = 0;      
-    write.descriptorCount = 1; 
-    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    write.pBufferInfo = &bufferInfo;
+    VkDescriptorImageInfo dimageInfo = {};
+    dimageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    dimageInfo.imageView = textureImageView;
+    dimageInfo.sampler = textureSampler;
 
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    VkWriteDescriptorSet write[2] = {};
+    write[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write[0].dstSet = descSet;       
+    write[0].dstBinding = 0;      
+    write[0].descriptorCount = 1; 
+    write[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write[0].pBufferInfo = &bufferInfo;
+
+    write[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write[1].dstSet = descSet;
+    write[1].dstBinding = 1;
+    write[1].descriptorCount = 1;
+    write[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write[1].pImageInfo = &dimageInfo;
+
+    vkUpdateDescriptorSets(device, 2, write, 0, nullptr);
 
     /*-----------------------Pipeline---------------------------*/
 
@@ -710,7 +902,7 @@ int main(int argc, char* argv[]) {
     bindingDesc.stride = sizeof(Vertex);
     bindingDesc.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attrDescs[2];
+    VkVertexInputAttributeDescription attrDescs[3];
 
     attrDescs[0].binding = 0;
     attrDescs[0].location = 0;          
@@ -721,12 +913,17 @@ int main(int argc, char* argv[]) {
     attrDescs[1].location = 1;          
     attrDescs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
     attrDescs[1].offset = offsetof(Vertex, color);
+
+    attrDescs[2].binding = 0;    
+    attrDescs[2].location = 2;          
+    attrDescs[2].format = VK_FORMAT_R32G32_SFLOAT;
+    attrDescs[2].offset = offsetof(Vertex, texCoords);
     
     VkPipelineVertexInputStateCreateInfo vertexInputCreateInfo = {};
     vertexInputCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertexInputCreateInfo.vertexBindingDescriptionCount = 1;
     vertexInputCreateInfo.pVertexBindingDescriptions = &bindingDesc;
-    vertexInputCreateInfo.vertexAttributeDescriptionCount = 2;
+    vertexInputCreateInfo.vertexAttributeDescriptionCount = 3;
     vertexInputCreateInfo.pVertexAttributeDescriptions = attrDescs;
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
@@ -792,7 +989,6 @@ int main(int argc, char* argv[]) {
     depthStencil.depthCompareOp = VK_COMPARE_OP_LESS;
     depthStencil.depthBoundsTestEnable = VK_FALSE;
     depthStencil.stencilTestEnable = VK_FALSE;
-
 
     VkGraphicsPipelineCreateInfo pipelineInfo{};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -923,6 +1119,11 @@ int main(int argc, char* argv[]) {
     }
 
     vkDeviceWaitIdle(device);
+
+    vkDestroySampler(device, textureSampler, nullptr);
+    vkDestroyImageView(device, textureImageView, nullptr);
+    vkDestroyImage(device, textureImage, nullptr);
+    vkFreeMemory(device, textureImageMemory, nullptr);
 
     vkDestroyImageView(device, depthImageView, nullptr);
     vkDestroyImage(device, depthImage, nullptr);

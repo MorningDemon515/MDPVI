@@ -10,6 +10,7 @@ VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 
     output.position = mul(transform, float4(input.position, 1.0));
     output.color = input.color;
+    output.texCoords = input.texCoords;
 
     return output;
 }
