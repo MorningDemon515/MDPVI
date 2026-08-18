@@ -11,6 +11,11 @@ typedef struct Vertex
 
 } Vertex;
 
+typedef struct Matrix
+{
+    float data[4][4];
+} Matrix;
+
 void CheckError(VkResult result, std::string message);
 const char* ReadFile(std::string file, long *size);
 VkShaderModule CreateShader(VkDevice device, const char* code, long size);
@@ -376,83 +381,6 @@ int main(int argc, char* argv[]) {
     result = vkCreateRenderPass(device, &rpCreateInfo, nullptr, &renderPass);
     CheckError(result, "Create Render Pass");
 
-    /*-----------------------Pipeline---------------------------*/
-
-    VkPipelineVertexInputStateCreateInfo vertexInputCreateInfo = {};
-    vertexInputCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertexInputCreateInfo.vertexAttributeDescriptionCount = 0;
-    vertexInputCreateInfo.vertexBindingDescriptionCount = 0;
-
-    VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
-    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    inputAssembly.primitiveRestartEnable = VK_FALSE;
-
-    VkDynamicState dynamicStates[] = {
-        VK_DYNAMIC_STATE_VIEWPORT,
-        VK_DYNAMIC_STATE_SCISSOR
-    };
-
-    VkPipelineDynamicStateCreateInfo dynaStateCreateInfo = {};
-    dynaStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynaStateCreateInfo.dynamicStateCount = sizeof(dynamicStates) / sizeof(dynamicStates[0]);
-    dynaStateCreateInfo.pDynamicStates = dynamicStates;
-
-    VkPipelineViewportStateCreateInfo viewportCreateInfo = {};
-    viewportCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    viewportCreateInfo.viewportCount = 1;
-    viewportCreateInfo.scissorCount = 1;
-
-    VkPipelineRasterizationStateCreateInfo rasterCreateInfo = {};
-    rasterCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rasterCreateInfo.depthClampEnable = VK_FALSE;
-    rasterCreateInfo.rasterizerDiscardEnable = VK_FALSE;
-    rasterCreateInfo.polygonMode = VK_POLYGON_MODE_FILL;
-    rasterCreateInfo.lineWidth = 1.0f;
-    rasterCreateInfo.cullMode = VK_CULL_MODE_BACK_BIT;
-    rasterCreateInfo.frontFace = VK_FRONT_FACE_CLOCKWISE;
-    rasterCreateInfo.depthBiasEnable = VK_FALSE;
-
-    VkPipelineMultisampleStateCreateInfo multisampleCreateInfo = {};
-    multisampleCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisampleCreateInfo.sampleShadingEnable = VK_FALSE;
-    multisampleCreateInfo.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-    VkPipelineColorBlendAttachmentState colorBlendAttachment{};
-    colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    colorBlendAttachment.blendEnable = VK_FALSE;
-
-    VkPipelineColorBlendStateCreateInfo colorBlending{};
-    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    colorBlending.logicOpEnable = VK_FALSE;
-    colorBlending.attachmentCount = 1;
-    colorBlending.pAttachments = &colorBlendAttachment;
-
-    VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
-    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipelineLayoutInfo.setLayoutCount = 0;
-    pipelineLayoutInfo.pushConstantRangeCount = 0;
-
-    VkPipelineLayout pipelineLayout;
-    result = vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout);
-    CheckError(result, "Create Pipeline Layout");
-
-    VkGraphicsPipelineCreateInfo pipelineInfo{};
-    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    pipelineInfo.stageCount = 2;
-    pipelineInfo.pVertexInputState = &vertexInputCreateInfo;
-    pipelineInfo.pInputAssemblyState = &inputAssembly;
-    pipelineInfo.pViewportState = &viewportCreateInfo;
-    pipelineInfo.pRasterizationState = &rasterCreateInfo;
-    pipelineInfo.pMultisampleState = &multisampleCreateInfo;
-    pipelineInfo.pDepthStencilState = nullptr;
-    pipelineInfo.pColorBlendState = &colorBlending;
-    pipelineInfo.pDynamicState = &dynaStateCreateInfo;
-    pipelineInfo.layout = pipelineLayout;
-    pipelineInfo.renderPass = renderPass;
-    pipelineInfo.subpass = 0;
-
     /*--------Frame Buffers---------*/
     VkFramebuffer frameBuffers[imagesNum];
 
@@ -474,11 +402,11 @@ int main(int argc, char* argv[]) {
         CheckError(result, "Create Framebuffer " + std::to_string(i));
     }
 
-     /*----------------------------Vertices And Indices------------------------------------------------------*/
-    Vertex vertices[4] = {
+    /*----------------------------Vertices And Indices------------------------------------------------------*/
+    Vertex vertices[9] = {
     {{-0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
-    {{ 0.5f,  0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}},
-    {{ 0.5f, -0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+    {{ 0.5f,  0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+    {{ 0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
     {{-0.5f, -0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}}
     };
 
@@ -629,7 +557,91 @@ int main(int argc, char* argv[]) {
 
     VkPipelineShaderStageCreateInfo shaderStages[2] = {vssInfo, fssInfo};
 
-    //ReBind Pipeline
+    /*---------------Uniform------------------*/
+    Matrix transform;
+    transform.data[0][0] = 1.0f;
+    transform.data[0][1] = 0.0f;
+    transform.data[0][2] = 0.0f;
+    transform.data[0][3] = 0.0f;
+
+    transform.data[1][0] = 0.0f;
+    transform.data[1][1] = 1.0f;
+    transform.data[1][2] = 0.0f;
+    transform.data[1][3] = 0.0f;
+
+    transform.data[2][0] = 0.0f;
+    transform.data[2][1] = 0.0f;
+    transform.data[2][2] = 1.0f;
+    transform.data[2][3] = 0.0f;
+
+    transform.data[3][0] = 0.5f;
+    transform.data[3][1] = 0.0f;
+    transform.data[3][2] = 0.0f;
+    transform.data[3][3] = 1.0f;
+
+    VkBuffer uniBuffer;
+    VkDeviceMemory uniBufferMem;
+
+    CreateAndAllocateBuffer(device, physicalDevice, sizeof(Matrix), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &uniBuffer, &uniBufferMem);
+
+    vkMapMemory(device, uniBufferMem, 0, sizeof(Matrix), 0, &data);
+    memcpy(data, &transform.data[0][0], sizeof(Matrix));
+    vkUnmapMemory(device, uniBufferMem);
+
+    VkDescriptorSetLayoutBinding layoutBinding = {};
+    layoutBinding.binding = 0;
+    layoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    layoutBinding.descriptorCount = 1;
+    layoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+    VkDescriptorSetLayout descLayout;
+
+    VkDescriptorSetLayoutCreateInfo layoutCreateInfo = {};
+    layoutCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    layoutCreateInfo.bindingCount = 1;
+    layoutCreateInfo.pBindings = &layoutBinding;  
+
+    vkCreateDescriptorSetLayout(device, &layoutCreateInfo, nullptr, &descLayout);
+
+    VkDescriptorPoolSize poolSize = {};
+    poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    poolSize.descriptorCount = 1;
+
+    VkDescriptorPoolCreateInfo poolInfo = {};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;    
+    poolInfo.maxSets = 1;
+
+    VkDescriptorPool descPool;
+    vkCreateDescriptorPool(device, &poolInfo, nullptr, &descPool);
+
+    VkDescriptorSetAllocateInfo _allocInfo = {};
+    _allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    _allocInfo.descriptorPool = descPool;       
+    _allocInfo.descriptorSetCount = 1;          
+    _allocInfo.pSetLayouts = &descLayout;     
+
+    VkDescriptorSet descSet;
+    vkAllocateDescriptorSets(device, &_allocInfo, &descSet);
+
+    VkDescriptorBufferInfo bufferInfo = {};
+    bufferInfo.buffer = uniBuffer;
+    bufferInfo.offset = 0;
+    bufferInfo.range = sizeof(Matrix);
+
+    VkWriteDescriptorSet write = {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = descSet;       
+    write.dstBinding = 0;      
+    write.descriptorCount = 1; 
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo = &bufferInfo;
+
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+    /*-----------------------Pipeline---------------------------*/
+
     VkVertexInputBindingDescription bindingDesc{};
     bindingDesc.binding = 0;
     bindingDesc.stride = sizeof(Vertex);
@@ -646,14 +658,85 @@ int main(int argc, char* argv[]) {
     attrDescs[1].location = 1;          
     attrDescs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
     attrDescs[1].offset = offsetof(Vertex, color);
-
+    
+    VkPipelineVertexInputStateCreateInfo vertexInputCreateInfo = {};
+    vertexInputCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertexInputCreateInfo.vertexBindingDescriptionCount = 1;
     vertexInputCreateInfo.pVertexBindingDescriptions = &bindingDesc;
     vertexInputCreateInfo.vertexAttributeDescriptionCount = 2;
     vertexInputCreateInfo.pVertexAttributeDescriptions = attrDescs;
 
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+    VkDynamicState dynamicStates[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR
+    };
+
+    VkPipelineDynamicStateCreateInfo dynaStateCreateInfo = {};
+    dynaStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynaStateCreateInfo.dynamicStateCount = sizeof(dynamicStates) / sizeof(dynamicStates[0]);
+    dynaStateCreateInfo.pDynamicStates = dynamicStates;
+
+    VkPipelineViewportStateCreateInfo viewportCreateInfo = {};
+    viewportCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportCreateInfo.viewportCount = 1;
+    viewportCreateInfo.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo rasterCreateInfo = {};
+    rasterCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterCreateInfo.depthClampEnable = VK_FALSE;
+    rasterCreateInfo.rasterizerDiscardEnable = VK_FALSE;
+    rasterCreateInfo.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterCreateInfo.lineWidth = 1.0f;
+    rasterCreateInfo.cullMode = VK_CULL_MODE_BACK_BIT;
+    rasterCreateInfo.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rasterCreateInfo.depthBiasEnable = VK_FALSE;
+
+    VkPipelineMultisampleStateCreateInfo multisampleCreateInfo = {};
+    multisampleCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisampleCreateInfo.sampleShadingEnable = VK_FALSE;
+    multisampleCreateInfo.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineColorBlendAttachmentState colorBlendAttachment{};
+    colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    colorBlendAttachment.blendEnable = VK_FALSE;
+
+    VkPipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    colorBlending.logicOpEnable = VK_FALSE;
+    colorBlending.attachmentCount = 1;
+    colorBlending.pAttachments = &colorBlendAttachment;
+
+    VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pipelineLayoutInfo.setLayoutCount = 1;                        
+    pipelineLayoutInfo.pSetLayouts = &descLayout;                   
+    pipelineLayoutInfo.pushConstantRangeCount = 0;
+
+    VkPipelineLayout pipelineLayout;
+    result = vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout);
+    CheckError(result, "Create Pipeline Layout");
+
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = 2;
     pipelineInfo.pStages = shaderStages;
     pipelineInfo.pVertexInputState = &vertexInputCreateInfo;
+    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pViewportState = &viewportCreateInfo;
+    pipelineInfo.pRasterizationState = &rasterCreateInfo;
+    pipelineInfo.pMultisampleState = &multisampleCreateInfo;
+    pipelineInfo.pDepthStencilState = nullptr;
+    pipelineInfo.pColorBlendState = &colorBlending;
+    pipelineInfo.pDynamicState = &dynaStateCreateInfo;
+    pipelineInfo.layout = pipelineLayout;
+    pipelineInfo.renderPass = renderPass;
+    pipelineInfo.subpass = 0;
 
     VkPipeline graphicsPipeline;
     result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline);
@@ -718,6 +801,13 @@ int main(int argc, char* argv[]) {
         vkCmdBindVertexBuffers(commandBuffer, 0, 1, vertexBuffers, offsets);
         vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
 
+        vkCmdBindDescriptorSets(commandBuffer, 
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        pipelineLayout,
+                        0,             
+                        1, &descSet,
+                        0, nullptr);
+
          vkCmdDrawIndexed(commandBuffer, 6, 1, 0, 0, 0);
 
         vkCmdEndRenderPass(commandBuffer);
@@ -758,6 +848,13 @@ int main(int argc, char* argv[]) {
     }
 
     vkDeviceWaitIdle(device);
+    
+    vkDestroyDescriptorPool(device, descPool, nullptr);
+
+    vkDestroyDescriptorSetLayout(device, descLayout, nullptr);
+
+    vkDestroyBuffer(device, uniBuffer, nullptr);
+    vkFreeMemory(device, uniBufferMem, nullptr);
 
     vkDestroyBuffer(device, vertexBuffer, nullptr);
     vkFreeMemory(device, vertexBufferMemory, nullptr);
