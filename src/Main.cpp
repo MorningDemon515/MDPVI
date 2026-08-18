@@ -340,6 +340,51 @@ int main(int argc, char* argv[]) {
     result = vkCreateFence(device, &fenCreateInfo, nullptr, &flightFen);
     CheckError(result, "Create flightFen");
 
+    /*------------Depth Resources-------------*/
+    VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;  
+
+    VkImage depthImage;
+    VkImageCreateInfo depthImgInfo{};
+    depthImgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    depthImgInfo.imageType = VK_IMAGE_TYPE_2D;
+    depthImgInfo.extent.width = spExtent.width;
+    depthImgInfo.extent.height = spExtent.height;
+    depthImgInfo.extent.depth = 1;
+    depthImgInfo.mipLevels = 1;
+    depthImgInfo.arrayLayers = 1;
+    depthImgInfo.format = depthFormat;
+    depthImgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    depthImgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depthImgInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    depthImgInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthImgInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vkCreateImage(device, &depthImgInfo, nullptr, &depthImage);
+
+    VkMemoryRequirements depthMemReqs;
+    vkGetImageMemoryRequirements(device, depthImage, &depthMemReqs);
+
+    VkMemoryAllocateInfo depthAllocInfo{};
+    depthAllocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    depthAllocInfo.allocationSize = depthMemReqs.size;
+    depthAllocInfo.memoryTypeIndex = FindMemoryType(physicalDevice, depthMemReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+    VkDeviceMemory depthImageMem;
+    vkAllocateMemory(device, &depthAllocInfo, nullptr, &depthImageMem);
+    vkBindImageMemory(device, depthImage, depthImageMem, 0);
+
+    VkImageView depthImageView;
+    VkImageViewCreateInfo depthViewInfo{};
+    depthViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    depthViewInfo.image = depthImage;
+    depthViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    depthViewInfo.format = depthFormat;
+    depthViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    depthViewInfo.subresourceRange.baseMipLevel = 0;
+    depthViewInfo.subresourceRange.levelCount = 1;
+    depthViewInfo.subresourceRange.baseArrayLayer = 0;
+    depthViewInfo.subresourceRange.layerCount = 1;
+    vkCreateImageView(device, &depthViewInfo, nullptr, &depthImageView);
+
     //Render Pass
     VkAttachmentDescription colorAttachment = {};
     colorAttachment.format = surfaceFormat.format;
@@ -355,10 +400,27 @@ int main(int argc, char* argv[]) {
     colorAttachRef.attachment = 0;
     colorAttachRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+    VkAttachmentDescription depthAttachment{};
+    depthAttachment.format = depthFormat;
+    depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depthAttachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkAttachmentReference depthAttachRef{};
+    depthAttachRef.attachment = 1; 
+    depthAttachRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkAttachmentDescription attachments[2] = {colorAttachment, depthAttachment};
+
     VkSubpassDescription spDes = {};
     spDes.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     spDes.colorAttachmentCount = 1;
     spDes.pColorAttachments = &colorAttachRef;
+    spDes.pDepthStencilAttachment = &depthAttachRef;
 
     VkSubpassDependency spDep = {};
     spDep.srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -370,8 +432,8 @@ int main(int argc, char* argv[]) {
 
     VkRenderPassCreateInfo rpCreateInfo = {};
     rpCreateInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rpCreateInfo.attachmentCount = 1;
-    rpCreateInfo.pAttachments = &colorAttachment;
+    rpCreateInfo.attachmentCount = 2;
+    rpCreateInfo.pAttachments = attachments;
     rpCreateInfo.subpassCount = 1;
     rpCreateInfo.pSubpasses = &spDes;
     rpCreateInfo.dependencyCount = 1;
@@ -386,13 +448,14 @@ int main(int argc, char* argv[]) {
 
     for (unsigned int i = 0; i < imagesNum; i++) {
         VkImageView attachments[] = {
-            spImagesView[i]
+            spImagesView[i],
+            depthImageView
         };
 
         VkFramebufferCreateInfo framebufferInfo{};
         framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         framebufferInfo.renderPass = renderPass;
-        framebufferInfo.attachmentCount = 1;
+        framebufferInfo.attachmentCount = 2;
         framebufferInfo.pAttachments = attachments;
         framebufferInfo.width = spExtent.width;
         framebufferInfo.height = spExtent.height;
@@ -722,6 +785,15 @@ int main(int argc, char* argv[]) {
     result = vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout);
     CheckError(result, "Create Pipeline Layout");
 
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_TRUE;   
+    depthStencil.depthWriteEnable = VK_TRUE;    
+    depthStencil.depthCompareOp = VK_COMPARE_OP_LESS;
+    depthStencil.depthBoundsTestEnable = VK_FALSE;
+    depthStencil.stencilTestEnable = VK_FALSE;
+
+
     VkGraphicsPipelineCreateInfo pipelineInfo{};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     pipelineInfo.stageCount = 2;
@@ -731,7 +803,7 @@ int main(int argc, char* argv[]) {
     pipelineInfo.pViewportState = &viewportCreateInfo;
     pipelineInfo.pRasterizationState = &rasterCreateInfo;
     pipelineInfo.pMultisampleState = &multisampleCreateInfo;
-    pipelineInfo.pDepthStencilState = nullptr;
+    pipelineInfo.pDepthStencilState = &depthStencil;
     pipelineInfo.pColorBlendState = &colorBlending;
     pipelineInfo.pDynamicState = &dynaStateCreateInfo;
     pipelineInfo.layout = pipelineLayout;
@@ -774,9 +846,12 @@ int main(int argc, char* argv[]) {
         renderPassInfo.renderArea.offset = { 0, 0 };
         renderPassInfo.renderArea.extent = spExtent;
 
-        VkClearValue clearColor = { {{0.0f, 0.0f, 0.0f, 1.0f}} };
-        renderPassInfo.clearValueCount = 1;
-        renderPassInfo.pClearValues = &clearColor;
+        VkClearValue clearValues[2];
+        clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}}; 
+        clearValues[1].depthStencil = {1.0f, 0}; 
+
+        renderPassInfo.clearValueCount = 2;
+        renderPassInfo.pClearValues = clearValues;
 
         vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -848,6 +923,10 @@ int main(int argc, char* argv[]) {
     }
 
     vkDeviceWaitIdle(device);
+
+    vkDestroyImageView(device, depthImageView, nullptr);
+    vkDestroyImage(device, depthImage, nullptr);
+    vkFreeMemory(device, depthImageMem, nullptr);
     
     vkDestroyDescriptorPool(device, descPool, nullptr);
 
